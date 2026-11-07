@@ -1,0 +1,6 @@
+{
+  "name": "Aurora",
+  "description": "Minimalist IoT controller for the Aurora Smart LED Table Lamp (ESP32-C3) featuring real-time WebSocket sync, REST API control, interactive Halo interface, and architecture explorer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

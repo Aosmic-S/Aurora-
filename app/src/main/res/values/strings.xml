@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">Aurora</string>
+    <string name="onboarding_title">AURORA</string>
+    <string name="onboarding_subtitle">ESP32-C3 Smart Luminance</string>
+    <string name="ip_input_label">Device IP or mDNS Host</string>
+    <string name="ip_input_placeholder">192.168.1.42 or aurora.local</string>
+    <string name="connect_button">Connect to Lamp</string>
+    <string name="pinging_device">Pinging /api/info…</string>
+    <string name="demo_lamp_button">Use Local Virtual ESP32-C3 Lamp (127.0.0.1)</string>
+    <string name="tab_halo">Halo</string>
+    <string name="tab_settings">Device</string>
+    <string name="tab_blueprint">Architecture</string>
+    <string name="mode_solid">Solid</string>
+    <string name="mode_rainbow">Rainbow / Aurora</string>
+    <string name="mode_off">Off</string>
+    <string name="power_toggle_desc">Toggle Lamp Power</string>
+    <string name="brightness_label">LUMINANCE</string>
+    <string name="color_spectrum_label">CHROMATIC SPECTRUM</string>
+    <string name="ws_connected">WS LIVE SYNC</string>
+    <string name="ws_reconnecting">HTTP FALLBACK</string>
+    <string name="simulate_hw_button">Simulate Physical Lamp Button Press (WS Event)</string>
+    <string name="battery_health_title">BATTERY TELEMETRY</string>
+    <string name="firmware_info_title">ESP32-C3 FIRMWARE</string>
+    <string name="check_firmware_button">Check Firmware Version</string>
+    <string name="forget_device_button">Forget Device</string>
+    <string name="refresh_battery_button">Poll /api/battery</string>
+</resources>
