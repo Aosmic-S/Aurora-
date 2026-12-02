@@ -84,6 +84,7 @@ fun AuroraApp(
     viewModel: AuroraViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val apiLogs by viewModel.apiLogs.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val dynamicAccent = if (uiState.lampState.power) {
@@ -305,6 +306,10 @@ fun AuroraApp(
                                     onColorSelected = viewModel::updateColor,
                                     onModeSelected = viewModel::selectMode,
                                     onSpeedChange = viewModel::updateSpeed,
+                                    onIntensityChange = viewModel::updateIntensity,
+                                    onToggleDirection = viewModel::toggleDirection,
+                                    onToggleNightlight = viewModel::toggleNightlight,
+                                    onKelvinSelected = viewModel::setKelvinTemperature,
                                     onSimulateHardwareTouch = viewModel::simulateHardwareEvent
                                 )
                             }
@@ -314,10 +319,16 @@ fun AuroraApp(
                                     scenes = uiState.scenes,
                                     currentKelvin = uiState.currentKelvin,
                                     soundSync = uiState.soundSync,
+                                    sunriseAlarm = uiState.sunriseAlarm,
                                     onApplyScene = viewModel::applyScene,
                                     onSaveCustomScene = viewModel::saveCurrentAsScene,
+                                    onDeleteCustomScene = viewModel::deleteCustomScene,
                                     onKelvinChange = viewModel::setKelvinTemperature,
-                                    onToggleSoundSync = viewModel::toggleSoundSync
+                                    onToggleSoundSync = viewModel::toggleSoundSync,
+                                    onSoundSensitivityChange = viewModel::updateSoundSyncSensitivity,
+                                    onToggleSunriseAlarm = viewModel::toggleSunriseAlarm,
+                                    onUpdateSunriseConfig = viewModel::updateSunriseAlarmConfig,
+                                    onPreviewSunrise = viewModel::previewSunriseSimulation
                                 )
                             }
                             AuroraTab.SETTINGS -> {
@@ -326,6 +337,9 @@ fun AuroraApp(
                                     batteryInfo = uiState.batteryInfo,
                                     deviceInfo = uiState.deviceInfo,
                                     sleepTimerMinutes = uiState.lampState.sleepTimerMinutes,
+                                    wifiStatus = uiState.wifiStatus,
+                                    isSavingWifi = uiState.isSavingWifi,
+                                    apiLogs = apiLogs,
                                     autoSleepEnabled = uiState.lampState.autoSleepEnabled,
                                     autoSleepMinutes = uiState.lampState.autoSleepMinutes,
                                     autoSleepCountdownSec = uiState.lampState.autoSleepCountdownSec,
@@ -337,6 +351,10 @@ fun AuroraApp(
                                     onTriggerDeepSleep = viewModel::triggerDeepSleepNow,
                                     onRefreshBattery = viewModel::refreshBattery,
                                     onCheckFirmware = viewModel::checkFirmwareVersion,
+                                    onConfigureWifi = viewModel::configureWifi,
+                                    onSwitchHost = { targetHost -> viewModel.connectToDevice(targetHost) },
+                                    onSimulateGesture = viewModel::simulateHardwareEvent,
+                                    onClearLogs = viewModel::clearLogs,
                                     onRestartLamp = viewModel::restartLamp,
                                     onFactoryResetLamp = viewModel::factoryResetLamp,
                                     onForgetDevice = viewModel::forgetDevice

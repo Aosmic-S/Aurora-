@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -146,7 +147,7 @@ fun OnboardingScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "ESP32-C3 HALO LUMINANCE",
+                            text = "ESP32-C3 HALO LUMINANCE • V4.0",
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 11.sp,
                                 letterSpacing = 1.8.sp,
@@ -156,30 +157,50 @@ fun OnboardingScreen(
                             textAlign = TextAlign.Center
                         )
 
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
 
-                        // SoftAP Info Pill
-                        Row(
+                        // Dual Connectivity (STA + AP) Overview Pills
+                        Column(
                             modifier = Modifier
-                                .neumorphicPressed(cornerRadius = 14.dp)
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .fillMaxWidth()
+                                .neumorphicPressed(cornerRadius = 16.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Wifi,
-                                contentDescription = null,
-                                tint = AuroraCyan,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "AP: Aurora-Setup (Pass: 12345678)",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp),
-                                color = AuroraTextSecondary
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Wifi,
+                                    contentDescription = null,
+                                    tint = AuroraStatusGreen,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "STA Wi-Fi: iAosmic • aurora.local",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = AuroraTextPrimary
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.WifiTethering,
+                                    contentDescription = null,
+                                    tint = AuroraCyan,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "SoftAP: Aurora-Setup (192.168.4.1 • Pass: 12345678)",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp),
+                                    color = AuroraTextSecondary
+                                )
+                            }
                         }
 
-                        Spacer(modifier = Modifier.height(20.dp))
+                        Spacer(modifier = Modifier.height(18.dp))
 
                         // Recessed Neumorphic Input Well for IP / mDNS
                         Box(
@@ -245,6 +266,11 @@ fun OnboardingScreen(
                         ) {
                             recentHosts.forEach { host ->
                                 val isSelected = ipInput.trim().equals(host, ignoreCase = true)
+                                val displayLabel = when (host) {
+                                    "aurora.local" -> "aurora.local (STA)"
+                                    "192.168.4.1" -> "192.168.4.1 (AP)"
+                                    else -> host
+                                }
                                 Box(
                                     modifier = Modifier
                                         .then(
@@ -261,10 +287,10 @@ fun OnboardingScreen(
                                             }
                                         )
                                         .clickable { onIpChanged(host) }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
                                 ) {
                                     Text(
-                                        text = host,
+                                        text = displayLabel,
                                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp),
                                         color = if (isSelected) AuroraWarmGold else AuroraTextSecondary
                                     )
@@ -357,7 +383,7 @@ fun OnboardingScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // Quick Pair Button
+                        // Quick Pair Button (Default AP or Local Simulator)
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))

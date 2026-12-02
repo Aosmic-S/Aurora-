@@ -4,15 +4,20 @@ import com.example.model.ApiLogEntry
 import com.example.model.BatteryInfo
 import com.example.model.BrightnessPayload
 import com.example.model.DeviceInfo
+import com.example.model.DirectionPayload
 import com.example.model.GenericStatusResponse
+import com.example.model.IntensityPayload
 import com.example.model.LampMode
 import com.example.model.LampState
 import com.example.model.LampStateDto
 import com.example.model.ModePayload
+import com.example.model.NightlightPayload
 import com.example.model.PowerPayload
 import com.example.model.RgbColor
 import com.example.model.SpeedPayload
 import com.example.model.TimerPayload
+import com.example.model.WifiConfigPayload
+import com.example.model.WifiStatusInfo
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.CoroutineScope
@@ -66,6 +71,21 @@ interface AuroraRetrofitEndpoints {
 
     @POST("/api/speed")
     suspend fun setSpeed(@Body payload: SpeedPayload): GenericStatusResponse
+
+    @POST("/api/intensity")
+    suspend fun setIntensity(@Body payload: IntensityPayload): GenericStatusResponse
+
+    @POST("/api/direction")
+    suspend fun setDirection(@Body payload: DirectionPayload): GenericStatusResponse
+
+    @POST("/api/nightlight")
+    suspend fun setNightlight(@Body payload: NightlightPayload): GenericStatusResponse
+
+    @GET("/api/wifi")
+    suspend fun getWifiStatus(): WifiStatusInfo
+
+    @POST("/api/wifi")
+    suspend fun setWifiConfig(@Body payload: WifiConfigPayload): GenericStatusResponse
 
     @POST("/api/timer")
     suspend fun setSleepTimer(@Body payload: TimerPayload): GenericStatusResponse
@@ -287,6 +307,67 @@ class AuroraApiService {
             res
         }.onFailure { e ->
             appendLog("HTTP !!", "POST /api/speed", e.message ?: "Failed", isError = true)
+        }
+    }
+
+    suspend fun setIntensity(intensity: Int): Result<GenericStatusResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val clamped = intensity.coerceIn(10, 100)
+            val api = requireNotNull(endpoints) { "Endpoint not configured" }
+            appendLog("HTTP ->", "POST /api/intensity", """{"intensity": $clamped}""")
+            val res = api.setIntensity(IntensityPayload(intensity = clamped))
+            appendLog("<- HTTP", "200 /api/intensity", """{"intensity": $clamped}""")
+            res
+        }.onFailure { e ->
+            appendLog("HTTP !!", "POST /api/intensity", e.message ?: "Failed", isError = true)
+        }
+    }
+
+    suspend fun setDirection(reverse: Boolean): Result<GenericStatusResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val api = requireNotNull(endpoints) { "Endpoint not configured" }
+            appendLog("HTTP ->", "POST /api/direction", """{"reverse": $reverse}""")
+            val res = api.setDirection(DirectionPayload(reverse = reverse))
+            appendLog("<- HTTP", "200 /api/direction", """{"reverse": $reverse}""")
+            res
+        }.onFailure { e ->
+            appendLog("HTTP !!", "POST /api/direction", e.message ?: "Failed", isError = true)
+        }
+    }
+
+    suspend fun setNightlight(enabled: Boolean): Result<GenericStatusResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val api = requireNotNull(endpoints) { "Endpoint not configured" }
+            appendLog("HTTP ->", "POST /api/nightlight", """{"enabled": $enabled}""")
+            val res = api.setNightlight(NightlightPayload(enabled = enabled))
+            appendLog("<- HTTP", "200 /api/nightlight", """{"enabled": $enabled}""")
+            res
+        }.onFailure { e ->
+            appendLog("HTTP !!", "POST /api/nightlight", e.message ?: "Failed", isError = true)
+        }
+    }
+
+    suspend fun fetchWifiStatus(): Result<WifiStatusInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val api = requireNotNull(endpoints) { "Endpoint not configured" }
+            appendLog("HTTP ->", "GET /api/wifi", "{}")
+            val status = api.getWifiStatus()
+            appendLog("<- HTTP", "200 /api/wifi", "STA=${status.staSsid} (${status.staConnected})")
+            status
+        }.onFailure { e ->
+            appendLog("HTTP !!", "GET /api/wifi", e.message ?: "Failed", isError = true)
+        }
+    }
+
+    suspend fun configureWifi(ssid: String, password: String): Result<GenericStatusResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val api = requireNotNull(endpoints) { "Endpoint not configured" }
+            appendLog("HTTP ->", "POST /api/wifi", """{"ssid": "$ssid", "password": "***"}""")
+            val res = api.setWifiConfig(WifiConfigPayload(ssid = ssid, password = password))
+            appendLog("<- HTTP", "200 /api/wifi", """{"success": ${res.success}}""")
+            res
+        }.onFailure { e ->
+            appendLog("HTTP !!", "POST /api/wifi", e.message ?: "Failed", isError = true)
         }
     }
 

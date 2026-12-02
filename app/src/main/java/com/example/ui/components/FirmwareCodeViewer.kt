@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -30,7 +29,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeveloperBoard
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,7 +44,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,20 +60,17 @@ import com.example.ui.theme.AuroraBackground
 import com.example.ui.theme.AuroraCyan
 import com.example.ui.theme.AuroraPureWhite
 import com.example.ui.theme.AuroraStatusGreen
-import com.example.ui.theme.AuroraSurface
-import com.example.ui.theme.AuroraSurfaceElevated
 import com.example.ui.theme.AuroraTextMuted
 import com.example.ui.theme.AuroraTextPrimary
 import com.example.ui.theme.AuroraTextSecondary
 import com.example.ui.theme.AuroraWarmGold
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * Interactive ESP32-C3 Firmware Code Viewer Dialog / Bottom Sheet
- * Displays the complete production Arduino IDE .ino firmware (>1,500 lines),
- * pinout reference, section filters, search, and one-tap clipboard copy.
+ * Displays the complete v4.0.0 production Arduino IDE .ino firmware (2,354 lines),
+ * Dual AP+STA configuration, pinout reference, section filters, search, and clipboard copy.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,7 +80,6 @@ fun FirmwareCodeViewerSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
 
     var firmwareCode by remember { mutableStateOf<String?>(null) }
     var codeLines by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -107,11 +100,15 @@ fun FirmwareCodeViewerSheet(
 
     val filteredLines = remember(codeLines, searchQuery, selectedSection) {
         val base = when (selectedSection) {
+            "DUAL WIFI" -> codeLines.filter {
+                it.contains("WIFI_AP_STA") || it.contains("staSsid") || it.contains("iAosmic") ||
+                    it.contains("Aurora-Setup") || it.contains("maintainDualWiFi") || it.contains("/api/wifi")
+            }
             "PINOUT" -> codeLines.filter { it.contains("PIN_") || it.contains("GPIO") || it.contains("WS2812B") }
-            "14 EFFECTS" -> codeLines.filter { it.contains("effect") || it.contains("MODE_") || it.contains("LightingMode") }
+            "20 EFFECTS" -> codeLines.filter { it.contains("effect") || it.contains("MODE_") || it.contains("LightingMode") }
             "REST API" -> codeLines.filter { it.contains("webServer.on") || it.contains("/api/") }
             "WEB DASHBOARD" -> codeLines.filter { it.contains("INDEX_HTML") || it.contains("halo-wrapper") || it.contains("<script>") }
-            "BUTTON" -> codeLines.filter { it.contains("processButtonInput") || it.contains("buttonState") }
+            "BUTTON" -> codeLines.filter { it.contains("processButtonInput") || it.contains("buttonState") || it.contains("DeepSleep") }
             else -> codeLines
         }
 
@@ -168,7 +165,7 @@ fun FirmwareCodeViewerSheet(
                             color = AuroraPureWhite
                         )
                         Text(
-                            text = "ESP32-C3 Firmware • v3.0.0 (${codeLines.size} Lines)",
+                            text = "ESP32-C3 Firmware • v4.0.0 (${codeLines.size} Lines)",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                             color = AuroraTextSecondary
                         )
@@ -189,7 +186,7 @@ fun FirmwareCodeViewerSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Hardware Pinout Quick Reference Card
+            // Hardware Pinout & Dual-WiFi Quick Reference Card
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -202,7 +199,7 @@ fun FirmwareCodeViewerSheet(
                 ) {
                     Column {
                         Text(
-                            text = "MCU: ESP32-C3",
+                            text = "MCU: ESP32-C3 (AP+STA)",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = AuroraWarmGold
                         )
@@ -211,8 +208,13 @@ fun FirmwareCodeViewerSheet(
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                             color = AuroraTextSecondary
                         )
+                        Text(
+                            text = "STA: iAosmic • AP: Aurora-Setup",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = AuroraCyan
+                        )
                     }
-                    Column {
+                    Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = "Status: 1x WS2812B (GPIO 4)",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
@@ -222,6 +224,11 @@ fun FirmwareCodeViewerSheet(
                             text = "Button: Active-Low (GPIO 7)",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                             color = AuroraTextSecondary
+                        )
+                        Text(
+                            text = "20 Effects • REST + WS",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = AuroraStatusGreen
                         )
                     }
                 }
@@ -321,7 +328,7 @@ fun FirmwareCodeViewerSheet(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf("ALL", "PINOUT", "14 EFFECTS", "REST API", "WEB DASHBOARD", "BUTTON").forEach { sec ->
+                listOf("ALL", "DUAL WIFI", "PINOUT", "20 EFFECTS", "REST API", "WEB DASHBOARD", "BUTTON").forEach { sec ->
                     val isSelected = selectedSection == sec
                     Box(
                         modifier = Modifier

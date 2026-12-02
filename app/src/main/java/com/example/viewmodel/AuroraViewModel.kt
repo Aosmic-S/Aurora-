@@ -14,6 +14,7 @@ import com.example.model.LightingScene
 import com.example.model.RgbColor
 import com.example.model.SoundSyncState
 import com.example.model.SunriseAlarm
+import com.example.model.WifiStatusInfo
 import com.example.network.AuroraApiService
 import com.example.network.LocalEsp32FirmwareServer
 import com.example.network.WebSocketStatus
@@ -52,6 +53,8 @@ data class AuroraUiState(
     val lampState: LampState = LampState(),
     val batteryInfo: BatteryInfo = BatteryInfo(),
     val deviceInfo: DeviceInfo? = null,
+    val wifiStatus: WifiStatusInfo = WifiStatusInfo(),
+    val isSavingWifi: Boolean = false,
     val isCheckingFirmware: Boolean = false,
     val isPollingBattery: Boolean = false,
     val wsStatus: WebSocketStatus = WebSocketStatus.DISCONNECTED,
@@ -101,6 +104,12 @@ class AuroraViewModel(
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
 
+    private val intensityDebounceFlow = MutableSharedFlow<Int>(
+        replay = 0,
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+
     init {
         LocalEsp32FirmwareServer.ensureStarted()
 
@@ -119,21 +128,32 @@ class AuroraViewModel(
         viewModelScope.launch {
             apiService.wsIncomingState.collect { liveState ->
                 _uiState.update { current ->
-                    current.copy(lampState = liveState)
+                    current.copy(
+                        lampState = liveState,
+                        wifiStatus = WifiStatusInfo(
+                            wifiMode = liveState.wifiMode,
+                            apSsid = liveState.apSsid,
+                            apIp = liveState.apIp,
+                            staSsid = liveState.staSsid,
+                            staConnected = liveState.staConnected,
+                            staIp = liveState.staIp,
+                            rssi = liveState.rssi
+                        )
+                    )
                 }
             }
         }
 
         viewModelScope.launch {
             preferencesRepository.recentHostsFlow.collect { hosts ->
-                val combined = (listOf("192.168.4.1", "aurora.local") + hosts).distinct()
+                val combined = (listOf("192.168.4.1", "aurora.local", "127.0.0.1:18080") + hosts).distinct()
                 _uiState.update { it.copy(recentHosts = combined) }
             }
         }
 
         viewModelScope.launch {
             brightnessDebounceFlow
-                .debounce(100L)
+                .debounce(90L)
                 .distinctUntilChanged()
                 .collect { targetBrightness ->
                     apiService.setBrightness(targetBrightness)
@@ -151,10 +171,19 @@ class AuroraViewModel(
 
         viewModelScope.launch {
             speedDebounceFlow
-                .debounce(100L)
+                .debounce(90L)
                 .distinctUntilChanged()
                 .collect { targetSpeed ->
                     apiService.setSpeed(targetSpeed)
+                }
+        }
+
+        viewModelScope.launch {
+            intensityDebounceFlow
+                .debounce(90L)
+                .distinctUntilChanged()
+                .collect { targetIntensity ->
+                    apiService.setIntensity(targetIntensity)
                 }
         }
 
@@ -187,7 +216,20 @@ class AuroraViewModel(
                 // Periodic telemetry synchronization
                 if (tickCount % 3 == 0 && _uiState.value.isConnected) {
                     apiService.fetchState().onSuccess { freshState ->
-                        _uiState.update { it.copy(lampState = freshState) }
+                        _uiState.update {
+                            it.copy(
+                                lampState = freshState,
+                                wifiStatus = WifiStatusInfo(
+                                    wifiMode = freshState.wifiMode,
+                                    apSsid = freshState.apSsid,
+                                    apIp = freshState.apIp,
+                                    staSsid = freshState.staSsid,
+                                    staConnected = freshState.staConnected,
+                                    staIp = freshState.staIp,
+                                    rssi = freshState.rssi
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -202,6 +244,7 @@ class AuroraViewModel(
         _uiState.update { it.copy(activeTab = tab) }
         if (tab == AuroraTab.SETTINGS && _uiState.value.isConnected) {
             refreshBattery()
+            refreshWifiStatus()
         }
     }
 
@@ -217,7 +260,7 @@ class AuroraViewModel(
         if (rawTarget.isBlank()) {
             _uiState.update {
                 it.copy(
-                    connectionError = "Enter 192.168.4.1 or aurora.local",
+                    connectionError = "Enter 192.168.4.1, aurora.local, or lamp STA IP",
                     statusToastMessage = "Target IP address cannot be empty"
                 )
             }
@@ -241,6 +284,17 @@ class AuroraViewModel(
 
                     val initialState = apiService.fetchState().getOrDefault(LampState())
                     val initialBattery = apiService.fetchBattery().getOrDefault(BatteryInfo())
+                    val initialWifi = apiService.fetchWifiStatus().getOrDefault(
+                        WifiStatusInfo(
+                            wifiMode = info.wifiMode,
+                            apSsid = info.apSsid,
+                            apIp = info.apIp,
+                            staSsid = info.staSsid,
+                            staConnected = info.staConnected,
+                            staIp = info.staIp,
+                            rssi = info.rssi
+                        )
+                    )
 
                     apiService.connectWebSocket(rawTarget)
 
@@ -252,6 +306,7 @@ class AuroraViewModel(
                             deviceInfo = info,
                             lampState = initialState,
                             batteryInfo = initialBattery,
+                            wifiStatus = initialWifi,
                             connectionError = null,
                             statusToastMessage = if (isAutoRestore) {
                                 "Synced with ${info.device}"
@@ -266,7 +321,7 @@ class AuroraViewModel(
                         it.copy(
                             isConnecting = false,
                             isConnected = false,
-                            connectionError = "Unreachable at '$rawTarget' (${error.localizedMessage ?: "Timeout"}). Make sure you are connected to the 'Aurora-Setup' Wi-Fi.",
+                            connectionError = "Unreachable at '$rawTarget' (${error.localizedMessage ?: "Timeout"}). Connect to 'Aurora-Setup' AP or 'iAosmic' Wi-Fi.",
                             statusToastMessage = "Could not reach lamp at $rawTarget"
                         )
                     }
@@ -302,7 +357,6 @@ class AuroraViewModel(
         )
         _uiState.update { it.copy(lampState = updated) }
 
-        // Low-latency direct WebSocket frame
         apiService.sendDirectWebSocketState(updated)
         brightnessDebounceFlow.tryEmit(clamped)
     }
@@ -310,12 +364,12 @@ class AuroraViewModel(
     fun updateColor(newColor: RgbColor) {
         val updated = _uiState.value.lampState.copy(
             power = true,
+            nightlight = false,
             color = newColor,
             mode = LampMode.SOLID
         )
         _uiState.update { it.copy(lampState = updated) }
 
-        // Low-latency direct WebSocket frame
         apiService.sendDirectWebSocketState(updated)
         colorDebounceFlow.tryEmit(newColor)
     }
@@ -324,6 +378,7 @@ class AuroraViewModel(
         val nextPower = mode != LampMode.OFF
         val updated = _uiState.value.lampState.copy(
             power = nextPower,
+            nightlight = false,
             mode = mode
         )
         _uiState.update { it.copy(lampState = updated) }
@@ -343,6 +398,65 @@ class AuroraViewModel(
         speedDebounceFlow.tryEmit(clamped)
     }
 
+    fun updateIntensity(newIntensity: Int) {
+        val clamped = newIntensity.coerceIn(10, 100)
+        val updated = _uiState.value.lampState.copy(intensity = clamped)
+        _uiState.update { it.copy(lampState = updated) }
+
+        apiService.sendDirectWebSocketState(updated)
+        intensityDebounceFlow.tryEmit(clamped)
+    }
+
+    fun toggleDirection() {
+        val nextReverse = !_uiState.value.lampState.reverse
+        val updated = _uiState.value.lampState.copy(reverse = nextReverse)
+        _uiState.update {
+            it.copy(
+                lampState = updated,
+                statusToastMessage = if (nextReverse) "Halo orbit: Counter-Clockwise" else "Halo orbit: Clockwise"
+            )
+        }
+
+        apiService.sendDirectWebSocketState(updated)
+        viewModelScope.launch {
+            apiService.setDirection(nextReverse)
+        }
+    }
+
+    fun toggleNightlight() {
+        val nextNight = !_uiState.value.lampState.nightlight
+        val updated = if (nextNight) {
+            _uiState.value.lampState.copy(
+                power = true,
+                nightlight = true,
+                brightness = 64,
+                color = RgbColor(255, 147, 41),
+                mode = LampMode.BREATHE,
+                speed = 25
+            )
+        } else {
+            _uiState.value.lampState.copy(
+                power = true,
+                nightlight = false,
+                brightness = 204,
+                color = RgbColor(229, 184, 105),
+                mode = LampMode.SOLID
+            )
+        }
+
+        _uiState.update {
+            it.copy(
+                lampState = updated,
+                statusToastMessage = if (nextNight) "2200K Nightlight mode enabled" else "Restored standard luminance"
+            )
+        }
+
+        apiService.sendDirectWebSocketState(updated)
+        viewModelScope.launch {
+            apiService.setNightlight(nextNight)
+        }
+    }
+
     fun setKelvinTemperature(kelvin: Int) {
         val rgb = RgbColor.fromKelvin(kelvin)
         _uiState.update { it.copy(currentKelvin = kelvin) }
@@ -350,7 +464,15 @@ class AuroraViewModel(
     }
 
     fun applyScene(scene: LightingScene) {
-        val targetState = scene.lampState
+        val targetState = scene.lampState.copy(
+            wifiMode = _uiState.value.lampState.wifiMode,
+            staSsid = _uiState.value.lampState.staSsid,
+            staConnected = _uiState.value.lampState.staConnected,
+            staIp = _uiState.value.lampState.staIp,
+            apSsid = _uiState.value.lampState.apSsid,
+            apIp = _uiState.value.lampState.apIp,
+            rssi = _uiState.value.lampState.rssi
+        )
         _uiState.update {
             it.copy(
                 lampState = targetState,
@@ -365,6 +487,8 @@ class AuroraViewModel(
             apiService.setColor(targetState.color)
             apiService.setMode(targetState.mode)
             apiService.setSpeed(targetState.speed)
+            apiService.setIntensity(targetState.intensity)
+            apiService.setDirection(targetState.reverse)
         }
     }
 
@@ -388,7 +512,10 @@ class AuroraViewModel(
 
     fun deleteCustomScene(sceneId: String) {
         _uiState.update {
-            it.copy(scenes = it.scenes.filterNot { s -> s.id == sceneId })
+            it.copy(
+                scenes = it.scenes.filterNot { s -> s.id == sceneId },
+                statusToastMessage = "Removed custom scene"
+            )
         }
     }
 
@@ -410,21 +537,130 @@ class AuroraViewModel(
                 while (isActive) {
                     delay(70)
                     tick++
-                    // Rhythmic audio waveform modulation
+                    val sens = _uiState.value.soundSync.sensitivity.coerceIn(0.2f, 1.0f)
                     val beat = ((sin(tick * 0.35) + 1.0) * 0.5).toFloat()
-                    val simulatedDb = 35f + (beat * 45f)
+                    val reactiveSpan = (beat * sens * 210f).toInt()
+                    val simulatedDb = 32f + (beat * sens * 58f)
                     _uiState.update {
                         it.copy(soundSync = it.soundSync.copy(currentDecibels = simulatedDb))
                     }
 
-                    // Dynamically modulate lamp brightness in real time
-                    val baseBri = 80
-                    val reactiveBri = (baseBri + (beat * 175)).toInt().coerceIn(40, 255)
+                    val reactiveBri = (45 + reactiveSpan).coerceIn(30, 255)
                     val syncedState = _uiState.value.lampState.copy(
                         power = true,
                         brightness = reactiveBri
                     )
                     apiService.sendDirectWebSocketState(syncedState)
+                }
+            }
+        }
+    }
+
+    fun updateSoundSyncSensitivity(sensitivity: Float) {
+        val clamped = sensitivity.coerceIn(0.2f, 1.0f)
+        _uiState.update {
+            it.copy(soundSync = it.soundSync.copy(sensitivity = clamped))
+        }
+    }
+
+    fun toggleSunriseAlarm(enabled: Boolean) {
+        _uiState.update {
+            val updated = it.sunriseAlarm.copy(isEnabled = enabled)
+            it.copy(
+                sunriseAlarm = updated,
+                statusToastMessage = if (enabled) {
+                    String.format(java.util.Locale.US, "Sunrise wake scheduled for %02d:%02d", updated.hour, updated.minute)
+                } else {
+                    "Sunrise wake alarm disabled"
+                }
+            )
+        }
+    }
+
+    fun updateSunriseAlarmConfig(hour: Int, minute: Int, durationMinutes: Int) {
+        _uiState.update {
+            it.copy(
+                sunriseAlarm = it.sunriseAlarm.copy(
+                    hour = hour.coerceIn(0, 23),
+                    minute = minute.coerceIn(0, 59),
+                    durationMinutes = durationMinutes.coerceIn(5, 60)
+                )
+            )
+        }
+    }
+
+    fun previewSunriseSimulation() {
+        val dawnState = _uiState.value.lampState.copy(
+            power = true,
+            nightlight = false,
+            mode = LampMode.SUNSET,
+            color = RgbColor(255, 160, 75),
+            brightness = 230,
+            speed = 42,
+            intensity = 90
+        )
+        _uiState.update {
+            it.copy(
+                lampState = dawnState,
+                statusToastMessage = "Previewing Sunrise Horizon simulation"
+            )
+        }
+        apiService.sendDirectWebSocketState(dawnState)
+        viewModelScope.launch {
+            apiService.setPower(true)
+            apiService.setMode(LampMode.SUNSET)
+            apiService.setBrightness(230)
+            apiService.setSpeed(42)
+        }
+    }
+
+    fun configureWifi(ssid: String, password: String) {
+        val trimmedSsid = ssid.trim()
+        if (trimmedSsid.isBlank()) {
+            _uiState.update { it.copy(statusToastMessage = "STA SSID cannot be empty") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSavingWifi = true) }
+            apiService.configureWifi(trimmedSsid, password).onSuccess {
+                delay(400)
+                val freshWifi = apiService.fetchWifiStatus().getOrNull()
+                val freshState = apiService.fetchState().getOrNull()
+                _uiState.update { current ->
+                    current.copy(
+                        isSavingWifi = false,
+                        wifiStatus = freshWifi ?: current.wifiStatus.copy(staSsid = trimmedSsid),
+                        lampState = freshState ?: current.lampState.copy(staSsid = trimmedSsid),
+                        statusToastMessage = "Updated STA network: $trimmedSsid (AP Aurora-Setup stays active)"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSavingWifi = false,
+                        statusToastMessage = "Wi-Fi update failed: ${err.localizedMessage}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshWifiStatus() {
+        viewModelScope.launch {
+            apiService.fetchWifiStatus().onSuccess { wifi ->
+                _uiState.update { current ->
+                    current.copy(
+                        wifiStatus = wifi,
+                        lampState = current.lampState.copy(
+                            wifiMode = wifi.wifiMode,
+                            apSsid = wifi.apSsid,
+                            apIp = wifi.apIp,
+                            staSsid = wifi.staSsid,
+                            staConnected = wifi.staConnected,
+                            staIp = wifi.staIp,
+                            rssi = wifi.rssi
+                        )
+                    )
                 }
             }
         }
@@ -545,6 +781,16 @@ class AuroraViewModel(
 
     fun simulateHardwareEvent(eventType: String) {
         LocalEsp32FirmwareServer.triggerHardwareTouchAction(eventType)
+        val label = when (eventType) {
+            "power" -> "Gesture 1x Tap: Toggle Power"
+            "next_mode" -> "Gesture 2x Tap: Next Effect"
+            "next_color" -> "Gesture 3x Tap: Next Color Preset"
+            "nightlight" -> "Gesture 4x Tap: Nightlight Toggle"
+            "toggle_timer" -> "Gesture 5x Tap: 30m Sleep Timer"
+            "step_brightness" -> "Gesture Hold: Step Brightness"
+            else -> "Hardware button triggered"
+        }
+        _uiState.update { it.copy(statusToastMessage = label) }
     }
 
     fun clearLogs() {

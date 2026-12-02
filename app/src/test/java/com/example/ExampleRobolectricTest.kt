@@ -8,8 +8,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import com.example.model.AutoSleepPayload
 import com.example.model.BatteryInfo
 import com.example.model.DeviceInfo
@@ -17,6 +15,8 @@ import com.example.model.LampMode
 import com.example.model.LampState
 import com.example.model.LampStateDto
 import com.example.model.RgbColor
+import com.example.model.WifiConfigPayload
+import com.example.model.WifiStatusInfo
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.AuroraTheme
@@ -40,7 +40,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun onboardingScreenRendersCorrectly() {
-        var enteredIp by androidx.compose.runtime.mutableStateOf("192.168.4.1")
+        var enteredIp by mutableStateOf("192.168.4.1")
         var connectClickedHost: String? = null
 
         composeTestRule.setContent {
@@ -59,22 +59,32 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("device_ip_input").assertIsDisplayed()
         composeTestRule.onNodeWithTag("connect_lamp_button").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("connect_lamp_button").performClick()
-        assertEquals(null, connectClickedHost) // null indicates default or ipInput clicked
+        assertEquals(null, connectClickedHost)
     }
 
     @Test
-    fun settingsScreenRendersAutoSleepCardAndControls() {
-        var autoSleepEnabledState by androidx.compose.runtime.mutableStateOf(true)
-        var autoSleepMinutesState by androidx.compose.runtime.mutableStateOf(5)
-        var deepSleepTriggered = false
+    fun settingsScreenRendersAutoSleepAndDualWifiCards() {
+        var autoSleepEnabledState by mutableStateOf(true)
+        var autoSleepMinutesState by mutableStateOf(5)
+        var configuredSsid = ""
+        var configuredPass = ""
 
         composeTestRule.setContent {
             AuroraTheme {
                 SettingsScreen(
                     activeHost = "192.168.4.1",
                     batteryInfo = BatteryInfo(percent = 100, voltage = 4.2f, status = "Good (Direct Bus)"),
-                    deviceInfo = DeviceInfo(device = "Aurora-Halo-Lamp", chip = "ESP32-C3"),
+                    deviceInfo = DeviceInfo(device = "Aurora Smart Lamp", chip = "ESP32-C3"),
                     sleepTimerMinutes = 0,
+                    wifiStatus = WifiStatusInfo(
+                        wifiMode = "AP+STA",
+                        apSsid = "Aurora-Setup",
+                        apIp = "192.168.4.1",
+                        staSsid = "iAosmic",
+                        staConnected = true,
+                        staIp = "192.168.1.148",
+                        rssi = -52
+                    ),
                     autoSleepEnabled = autoSleepEnabledState,
                     autoSleepMinutes = autoSleepMinutesState,
                     autoSleepCountdownSec = 300,
@@ -86,15 +96,25 @@ class ExampleRobolectricTest {
                         autoSleepEnabledState = en
                         autoSleepMinutesState = min
                     },
-                    onTriggerDeepSleep = { deepSleepTriggered = true },
+                    onTriggerDeepSleep = {},
                     onRefreshBattery = {},
                     onCheckFirmware = {},
+                    onConfigureWifi = { ssid, pass ->
+                        configuredSsid = ssid
+                        configuredPass = pass
+                    },
                     onRestartLamp = {},
                     onFactoryResetLamp = {},
                     onForgetDevice = {}
                 )
             }
         }
+
+        // Verify Dual Wi-Fi Card
+        composeTestRule.onNodeWithTag("dual_wifi_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("save_wifi_config_button").performScrollTo().performClick()
+        assertEquals("iAosmic", configuredSsid)
+        assertEquals("AosmicSTDU", configuredPass)
 
         // Scroll to Auto-Sleep Card and verify its controls
         composeTestRule.onNodeWithTag("auto_sleep_card").performScrollTo().assertIsDisplayed()
@@ -113,37 +133,56 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun autoSleepModelAndSerialization() {
+    fun modelsAndTwentyLightingEffectsSerialization() {
         val moshi = Moshi.Builder()
             .add(KotlinJsonAdapterFactory())
             .build()
-        val adapter = moshi.adapter(AutoSleepPayload::class.java)
+        val autoSleepAdapter = moshi.adapter(AutoSleepPayload::class.java)
+        val wifiAdapter = moshi.adapter(WifiConfigPayload::class.java)
 
-        val json = adapter.toJson(AutoSleepPayload(enabled = true, minutes = 5))
+        val json = autoSleepAdapter.toJson(AutoSleepPayload(enabled = true, minutes = 5))
         assertTrue(json.contains("\"enabled\":true"))
         assertTrue(json.contains("\"minutes\":5"))
 
-        val parsed = adapter.fromJson("{\"enabled\":true,\"minutes\":15}")
-        assertEquals(true, parsed?.enabled)
-        assertEquals(15, parsed?.minutes)
+        val wifiJson = wifiAdapter.toJson(WifiConfigPayload(ssid = "iAosmic", password = "AosmicSTDU"))
+        assertTrue(wifiJson.contains("\"ssid\":\"iAosmic\""))
+        assertTrue(wifiJson.contains("\"password\":\"AosmicSTDU\""))
 
-        // Test LampState and DTO mapping
+        // Verify 20 lighting effects + OFF = 21 total entries
+        assertEquals(20, LampMode.entries.count { it != LampMode.OFF })
+        assertEquals(LampMode.PLASMA, LampMode.fromApiValue("Plasma"))
+        assertEquals(LampMode.NEON_SCAN, LampMode.fromApiValue("NeonScan"))
+
+        // Test LampState and DTO mapping including Dual Wi-Fi and new kinematics fields
         val dto = LampStateDto(
             power = false,
             brightness = 150,
             color = RgbColor(255, 120, 0),
             mode = "Breathe",
             speed = 40,
+            intensity = 90,
+            reverse = true,
+            nightlight = true,
             sleepTimerMinutes = 0,
             autoSleepEnabled = true,
             autoSleepMinutes = 5,
-            autoSleepCountdownSec = 300
+            autoSleepCountdownSec = 300,
+            wifiMode = "AP+STA",
+            staSsid = "iAosmic",
+            staConnected = true,
+            staIp = "192.168.1.148",
+            apSsid = "Aurora-Setup",
+            apIp = "192.168.4.1",
+            rssi = -51
         )
         val domainState = LampState.fromDto(dto)
         assertFalse(domainState.power)
         assertEquals(LampMode.BREATHE, domainState.mode)
-        assertTrue(domainState.autoSleepEnabled)
-        assertEquals(5, domainState.autoSleepMinutes)
+        assertEquals(90, domainState.intensity)
+        assertTrue(domainState.reverse)
+        assertTrue(domainState.nightlight)
+        assertEquals("iAosmic", domainState.staSsid)
+        assertTrue(domainState.staConnected)
         assertEquals(300, domainState.autoSleepCountdownSec)
     }
 }

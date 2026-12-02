@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -11,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
@@ -35,12 +39,20 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.SystemUpdateAlt
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,13 +60,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.ApiLogEntry
 import com.example.model.BatteryInfo
 import com.example.model.DeviceInfo
+import com.example.model.WifiStatusInfo
 import com.example.ui.components.FirmwareCodeViewerSheet
 import com.example.ui.components.NeumorphicSurfaceCard
 import com.example.ui.components.neumorphicPressed
@@ -64,6 +82,7 @@ import com.example.ui.theme.AuroraCyan
 import com.example.ui.theme.AuroraPureWhite
 import com.example.ui.theme.AuroraStatusGreen
 import com.example.ui.theme.AuroraStatusRed
+import com.example.ui.theme.AuroraStatusYellow
 import com.example.ui.theme.AuroraSurfaceElevated
 import com.example.ui.theme.AuroraTextMuted
 import com.example.ui.theme.AuroraTextPrimary
@@ -77,12 +96,16 @@ private fun formatCountdown(seconds: Int): String {
     return String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     activeHost: String,
     batteryInfo: BatteryInfo,
     deviceInfo: DeviceInfo?,
     sleepTimerMinutes: Int,
+    wifiStatus: WifiStatusInfo = WifiStatusInfo(),
+    isSavingWifi: Boolean = false,
+    apiLogs: List<ApiLogEntry> = emptyList(),
     autoSleepEnabled: Boolean = true,
     autoSleepMinutes: Int = 5,
     autoSleepCountdownSec: Int = -1,
@@ -94,6 +117,10 @@ fun SettingsScreen(
     onTriggerDeepSleep: () -> Unit,
     onRefreshBattery: () -> Unit,
     onCheckFirmware: () -> Unit,
+    onConfigureWifi: (String, String) -> Unit = { _, _ -> },
+    onSwitchHost: (String) -> Unit = {},
+    onSimulateGesture: (String) -> Unit = {},
+    onClearLogs: () -> Unit = {},
     onRestartLamp: () -> Unit,
     onFactoryResetLamp: () -> Unit,
     onForgetDevice: () -> Unit,
@@ -101,6 +128,17 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     var showFirmwareSheet by remember { mutableStateOf(false) }
+
+    var staSsidInput by remember { mutableStateOf(wifiStatus.staSsid.ifBlank { "iAosmic" }) }
+    var staPassInput by remember { mutableStateOf("AosmicSTDU") }
+    var showPassword by remember { mutableStateOf(false) }
+    var showLogsExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(wifiStatus.staSsid) {
+        if (wifiStatus.staSsid.isNotBlank()) {
+            staSsidInput = wifiStatus.staSsid
+        }
+    }
 
     val batteryColor = AuroraStatusGreen
     val animatedBatteryColor by animateColorAsState(
@@ -137,14 +175,330 @@ fun SettingsScreen(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "ESP32-C3 Firmware v3.0.0 • ${activeHost.ifBlank { "192.168.4.1" }}",
+                text = "ESP32-C3 Firmware ${deviceInfo?.firmware ?: "v4.0.0"} • ${activeHost.ifBlank { "192.168.4.1" }}",
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp),
                 color = AuroraTextMuted
             )
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // 1. ESP32-C3 Production Firmware Code Card (.ino)
+            // 1. Dual Wi-Fi Connectivity Card (STA + SoftAP)
+            NeumorphicSurfaceCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dual_wifi_card"),
+                cornerRadius = 28.dp,
+                elevation = 5.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(22.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Wifi,
+                                contentDescription = null,
+                                tint = AuroraCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "DUAL WI-FI (AP + STA)",
+                                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.sp),
+                                color = AuroraTextSecondary
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .neumorphicPressed(
+                                    cornerRadius = 50.dp,
+                                    accentBorder = if (wifiStatus.staConnected) AuroraStatusGreen else AuroraStatusYellow
+                                )
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (wifiStatus.staConnected) AuroraStatusGreen else AuroraStatusYellow)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (wifiStatus.staConnected) {
+                                    "STA ONLINE ${if (wifiStatus.rssi != 0) "(${wifiStatus.rssi} dBm)" else ""}"
+                                } else {
+                                    "AP+STA CONNECTING"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (wifiStatus.staConnected) AuroraStatusGreen else AuroraStatusYellow
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Telemetry summary for both interfaces
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .neumorphicPressed(cornerRadius = 16.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MinimalStatRow("Mode", wifiStatus.wifiMode)
+                        MinimalStatRow("SoftAP Network", "${wifiStatus.apSsid} (${wifiStatus.apIp})")
+                        MinimalStatRow(
+                            "Station (STA)",
+                            "${wifiStatus.staSsid} • ${wifiStatus.staIp.ifBlank { "Assigning…" }}"
+                        )
+                        MinimalStatRow("mDNS Host", "http://aurora.local")
+                    }
+
+                    if (wifiStatus.staConnected && wifiStatus.staIp.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .neumorphicRaised(cornerRadius = 12.dp, elevation = 2.dp)
+                                    .clickable { onSwitchHost(wifiStatus.staIp) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Switch to ${wifiStatus.staIp}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = AuroraStatusGreen
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .neumorphicRaised(cornerRadius = 12.dp, elevation = 2.dp)
+                                    .clickable { onSwitchHost("aurora.local") },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Use aurora.local",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = AuroraCyan
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text(
+                        text = "STATION (STA) CREDENTIALS",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 1.5.sp),
+                        color = AuroraTextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // SSID Input
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .neumorphicPressed(cornerRadius = 14.dp)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Router,
+                                contentDescription = null,
+                                tint = AuroraCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (staSsidInput.isEmpty()) {
+                                    Text("Wi-Fi SSID (e.g. iAosmic)", style = MaterialTheme.typography.bodyMedium, color = AuroraTextMuted)
+                                }
+                                BasicTextField(
+                                    value = staSsidInput,
+                                    onValueChange = { staSsidInput = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = AuroraPureWhite),
+                                    cursorBrush = SolidColor(AuroraCyan),
+                                    modifier = Modifier.fillMaxWidth().testTag("wifi_ssid_input")
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Password Input
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .neumorphicPressed(cornerRadius = 14.dp)
+                            .padding(start = 14.dp, end = 4.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (staPassInput.isEmpty()) {
+                                    Text("Wi-Fi Password", style = MaterialTheme.typography.bodyMedium, color = AuroraTextMuted)
+                                }
+                                BasicTextField(
+                                    value = staPassInput,
+                                    onValueChange = { staPassInput = it },
+                                    singleLine = true,
+                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = AuroraPureWhite),
+                                    cursorBrush = SolidColor(AuroraCyan),
+                                    modifier = Modifier.fillMaxWidth().testTag("wifi_password_input")
+                                )
+                            }
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "Toggle password visibility",
+                                    tint = AuroraTextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .neumorphicRaised(cornerRadius = 14.dp, elevation = 3.dp, accentGlow = AuroraCyan)
+                            .clickable(enabled = !isSavingWifi) {
+                                onConfigureWifi(staSsidInput, staPassInput)
+                            }
+                            .testTag("save_wifi_config_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSavingWifi) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = AuroraCyan
+                            )
+                        } else {
+                            Text(
+                                text = "Apply & Connect STA Wi-Fi",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                ),
+                                color = AuroraPureWhite
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // 2. Physical Button Gesture Studio Card (GPIO 7)
+            NeumorphicSurfaceCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("gesture_studio_card"),
+                cornerRadius = 28.dp,
+                elevation = 5.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(22.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.TouchApp,
+                            contentDescription = null,
+                            tint = AuroraWarmGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "GPIO 7 GESTURE STUDIO",
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.sp),
+                            color = AuroraTextSecondary
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = "Emulate physical tactile switch gestures or preview each hardware shortcut.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = AuroraTextMuted
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            "power" to "1x Tap • Power",
+                            "next_mode" to "2x Tap • Next FX",
+                            "next_color" to "3x Tap • Color",
+                            "nightlight" to "4x Tap • 2200K",
+                            "toggle_timer" to "5x Tap • 30m Timer",
+                            "step_brightness" to "Hold • Step Bri"
+                        ).forEach { (action, label) ->
+                            Box(
+                                modifier = Modifier
+                                    .height(42.dp)
+                                    .neumorphicRaised(cornerRadius = 12.dp, elevation = 2.dp)
+                                    .clickable { onSimulateGesture(action) }
+                                    .padding(horizontal = 12.dp)
+                                    .testTag("gesture_btn_$action"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = AuroraPureWhite
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // 3. ESP32-C3 Production Firmware Code Card (.ino)
             NeumorphicSurfaceCard(
                 modifier = Modifier.fillMaxWidth(),
                 cornerRadius = 28.dp,
@@ -176,7 +530,7 @@ fun SettingsScreen(
                         }
 
                         Text(
-                            text = "1,646 Lines",
+                            text = "2,354 Lines",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = AuroraCyan,
                                 fontWeight = FontWeight.Bold
@@ -187,7 +541,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Text(
-                        text = "Production firmware written for ESP32-C3 with 14 lighting algorithms, asynchronous web dashboard in PROGMEM, REST API, WebSocket real-time sync, and button debounce.",
+                        text = "v4.0 production firmware for ESP32-C3 featuring simultaneous AP+STA Wi-Fi (iAosmic + Aurora-Setup), 20 math lighting algorithms, PROGMEM console, REST/WS API, and GPIO 7 gesture & deep-sleep engine.",
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
                         color = AuroraTextMuted
                     )
@@ -269,7 +623,7 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // 2. Sleep Timer Controls (Off, 15m, 30m, 60m) - POST /api/timer
+            // 4. Sleep Timer Controls (Off, 15m, 30m, 60m) - POST /api/timer
             NeumorphicSurfaceCard(
                 modifier = Modifier.fillMaxWidth(),
                 cornerRadius = 28.dp,
@@ -353,7 +707,7 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // 2b. Auto-Sleep Deep Power Saving Card (5-Min Inactivity Sleep Mode)
+            // 5. Auto-Sleep Deep Power Saving Card (Inactivity Sleep Mode)
             NeumorphicSurfaceCard(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -386,7 +740,6 @@ fun SettingsScreen(
                             )
                         }
 
-                        // Status Badge
                         val isCountingDown = !isLampPowerOn && autoSleepEnabled && autoSleepCountdownSec >= 0
                         Row(
                             modifier = Modifier
@@ -426,7 +779,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Text(
-                        text = "Automatically switches the ESP32-C3 to ultra-low-power Deep Sleep after the lamp is turned off for ${autoSleepMinutes} minutes. Conserves battery rail. Wake instantly via physical button (GPIO 7).",
+                        text = "Automatically switches the ESP32-C3 to ultra-low-power Deep Sleep after the lamp is turned off for ${autoSleepMinutes} minutes. Wake instantly via physical button (GPIO 7).",
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontSize = 11.sp,
                             lineHeight = 16.sp
@@ -436,7 +789,6 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Toggle Switch Row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -451,7 +803,6 @@ fun SettingsScreen(
                             color = AuroraPureWhite
                         )
 
-                        // Custom Neumorphic Switch
                         Box(
                             modifier = Modifier
                                 .width(56.dp)
@@ -504,7 +855,6 @@ fun SettingsScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // Inactivity Delay Selector Chips
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -544,7 +894,6 @@ fun SettingsScreen(
                             }
                         }
 
-                        // Live Countdown or Armed Notice Card
                         Spacer(modifier = Modifier.height(16.dp))
                         if (!isLampPowerOn && autoSleepCountdownSec >= 0) {
                             Row(
@@ -661,7 +1010,7 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // 3. Battery Telemetry Card (Hardcoded 100% Raw Battery Bus in firmware)
+            // 6. Battery Telemetry Card
             NeumorphicSurfaceCard(
                 modifier = Modifier.fillMaxWidth(),
                 cornerRadius = 28.dp,
@@ -733,7 +1082,7 @@ fun SettingsScreen(
 
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
-                                text = String.format("%.2f V", batteryInfo.voltage),
+                                text = String.format(java.util.Locale.US, "%.2f V", batteryInfo.voltage),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = animatedBatteryColor
                             )
@@ -779,7 +1128,106 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // 4. Firmware Diagnostics & Actions
+            // 7. Live Telemetry & REST/WS Traffic Console Card
+            NeumorphicSurfaceCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("api_console_card"),
+                cornerRadius = 28.dp,
+                elevation = 5.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(22.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showLogsExpanded = !showLogsExpanded },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Terminal,
+                                contentDescription = null,
+                                tint = AuroraCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "API & WS CONSOLE (${apiLogs.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.sp),
+                                color = AuroraTextSecondary
+                            )
+                        }
+                        Text(
+                            text = if (showLogsExpanded) "Hide" else "Inspect",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = AuroraCyan
+                            )
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showLogsExpanded) {
+                        Column(modifier = Modifier.padding(top = 14.dp)) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .neumorphicPressed(cornerRadius = 16.dp)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (apiLogs.isEmpty()) {
+                                    Text(
+                                        text = "No packets logged yet.",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp
+                                        ),
+                                        color = AuroraTextMuted
+                                    )
+                                } else {
+                                    apiLogs.take(12).forEach { entry ->
+                                        Text(
+                                            text = "${entry.timestamp} [${entry.direction}] ${entry.endpoint} • ${entry.payload}",
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp
+                                            ),
+                                            color = if (entry.isError) AuroraStatusRed else AuroraTextSecondary,
+                                            maxLines = 2
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(38.dp)
+                                    .neumorphicRaised(cornerRadius = 12.dp, elevation = 2.dp)
+                                    .clickable { onClearLogs() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Clear Logs",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = AuroraTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // 8. Firmware Diagnostics & Actions
             NeumorphicSurfaceCard(
                 modifier = Modifier.fillMaxWidth(),
                 cornerRadius = 28.dp,
@@ -816,7 +1264,7 @@ fun SettingsScreen(
                     ) {
                         MinimalStatRow("Device", deviceInfo?.device ?: "Aurora Smart Lamp")
                         MinimalStatRow("Core MCU", deviceInfo?.chip ?: "ESP32-C3 RISC-V")
-                        MinimalStatRow("Firmware Build", deviceInfo?.firmware ?: "v3.0.0-production")
+                        MinimalStatRow("Firmware Build", deviceInfo?.firmware ?: "v4.0.0-production")
                         MinimalStatRow("Ring LEDs", "12x WS2812B (GPIO 6)")
                         MinimalStatRow("Status Indicator", "1x WS2812B (GPIO 4)")
                         MinimalStatRow("Button Input", "Active-Low (GPIO 7)")
@@ -824,7 +1272,6 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(18.dp))
 
-                    // Action Buttons (Check Firmware, Soft Restart, Factory Reset, Forget)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

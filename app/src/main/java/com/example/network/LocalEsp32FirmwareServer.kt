@@ -4,15 +4,20 @@ import android.util.Log
 import com.example.model.BatteryInfo
 import com.example.model.BrightnessPayload
 import com.example.model.DeviceInfo
+import com.example.model.DirectionPayload
 import com.example.model.GenericStatusResponse
+import com.example.model.IntensityPayload
 import com.example.model.LampMode
 import com.example.model.LampState
 import com.example.model.LampStateDto
 import com.example.model.ModePayload
+import com.example.model.NightlightPayload
 import com.example.model.PowerPayload
 import com.example.model.RgbColor
 import com.example.model.SpeedPayload
 import com.example.model.TimerPayload
+import com.example.model.WifiConfigPayload
+import com.example.model.WifiStatusInfo
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.CoroutineScope
@@ -33,11 +38,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Embedded local ESP32-C3 Firmware HTTP + WebSocket server bound to 127.0.0.1:18080.
- * Faithfully mirrors the exact ESP32-C3 firmware implementation:
- * - 14 lighting algorithms
- * - Full REST API endpoints (GET /api/state, /api/info, /api/battery, /api/effects,
- *   POST /api/power, /api/brightness, /api/color, /api/mode, /api/speed, /api/timer, /api/restart, /api/reset)
- * - Real-time WebSocket push on state modification and simulated physical hardware button gestures.
+ * Mirrors the ESP32-C3 v4.0.0 Dual-Connectivity (AP+STA) firmware implementation:
+ * - Dual Wi-Fi: SoftAP ("Aurora-Setup") + Station ("iAosmic")
+ * - 20 lighting algorithms + intensity, direction, and nightlight controls
+ * - Full REST API + real-time WebSocket push + physical GPIO 7 button gestures.
  */
 object LocalEsp32FirmwareServer {
     const val DEFAULT_PORT = 18080
@@ -52,19 +56,40 @@ object LocalEsp32FirmwareServer {
     private val stateAdapter = moshi.adapter(LampStateDto::class.java)
     private val batteryAdapter = moshi.adapter(BatteryInfo::class.java)
     private val infoAdapter = moshi.adapter(DeviceInfo::class.java)
+    private val wifiStatusAdapter = moshi.adapter(WifiStatusInfo::class.java)
     private val genericAdapter = moshi.adapter(GenericStatusResponse::class.java)
     private val powerAdapter = moshi.adapter(PowerPayload::class.java)
     private val brightnessAdapter = moshi.adapter(BrightnessPayload::class.java)
     private val colorAdapter = moshi.adapter(RgbColor::class.java)
     private val modeAdapter = moshi.adapter(ModePayload::class.java)
     private val speedAdapter = moshi.adapter(SpeedPayload::class.java)
+    private val intensityAdapter = moshi.adapter(IntensityPayload::class.java)
+    private val directionAdapter = moshi.adapter(DirectionPayload::class.java)
+    private val nightlightAdapter = moshi.adapter(NightlightPayload::class.java)
     private val timerAdapter = moshi.adapter(TimerPayload::class.java)
     private val autoSleepAdapter = moshi.adapter(com.example.model.AutoSleepPayload::class.java)
+    private val wifiConfigAdapter = moshi.adapter(WifiConfigPayload::class.java)
 
     private val startTimeMs = System.currentTimeMillis()
 
     @Volatile
     private var lampOffTimestampMs: Long = 0L
+
+    @Volatile
+    private var paletteCursor: Int = 0
+
+    private val palettePresets = listOf(
+        RgbColor(229, 184, 105),
+        RgbColor(245, 247, 255),
+        RgbColor(92, 225, 230),
+        RgbColor(255, 107, 107),
+        RgbColor(168, 85, 247),
+        RgbColor(52, 211, 153),
+        RgbColor(251, 191, 36),
+        RgbColor(59, 130, 246),
+        RgbColor(236, 72, 153),
+        RgbColor(255, 140, 60)
+    )
 
     @Volatile
     private var currentState = LampState(
@@ -73,10 +98,20 @@ object LocalEsp32FirmwareServer {
         color = RgbColor(229, 184, 105),
         mode = LampMode.SOLID,
         speed = 50,
+        intensity = 85,
+        reverse = false,
+        nightlight = false,
         sleepTimerMinutes = 0,
         autoSleepEnabled = true,
         autoSleepMinutes = 5,
-        autoSleepCountdownSec = -1
+        autoSleepCountdownSec = -1,
+        wifiMode = "AP+STA",
+        staSsid = "iAosmic",
+        staConnected = true,
+        staIp = "192.168.1.148",
+        apSsid = "Aurora-Setup",
+        apIp = "192.168.4.1",
+        rssi = -52
     )
 
     private fun getCurrentStateWithCountdown(): LampState {
@@ -120,12 +155,13 @@ object LocalEsp32FirmwareServer {
     }
 
     /**
-     * Mirrors the tactile push button gestures from the firmware:
-     * - Single Tap: Toggle power
-     * - Double Tap: Cycle through the 14 lighting modes
-     * - Triple Tap: Cycle color preset
-     * - Hold (1-2.5s): Step brightness
-     * - Hold (>6s): Factory reset
+     * Mirrors the physical GPIO 7 tactile push button gestures from the firmware:
+     * - Single Tap ("power"): Toggle power
+     * - Double Tap ("next_mode"): Cycle through all 20 lighting modes
+     * - Triple Tap ("next_color"): Cycle through 10 signature palette presets
+     * - 4x Tap ("nightlight"): Toggle Warm 2200K Nightlight mode
+     * - 5x Tap ("toggle_timer"): Toggle 30m Sleep Timer
+     * - Hold 1-5s ("step_brightness"): Step brightness ramp
      */
     fun triggerHardwareTouchAction(actionType: String = "cycle") {
         synchronized(this) {
@@ -151,27 +187,46 @@ object LocalEsp32FirmwareServer {
                 }
                 "next_mode" -> {
                     lampOffTimestampMs = 0L
-                    val nextIndex = (currentState.mode.ordinal + 1) % (LampMode.entries.size - 1)
-                    val nextMode = LampMode.entries[nextIndex]
-                    currentState.copy(power = true, mode = nextMode)
+                    val activeModes = LampMode.entries.filter { it != LampMode.OFF }
+                    val curIdx = activeModes.indexOf(currentState.mode).coerceAtLeast(0)
+                    val nextMode = activeModes[(curIdx + 1) % activeModes.size]
+                    currentState.copy(power = true, nightlight = false, mode = nextMode)
                 }
-                "preset_cyan" -> {
+                "next_color" -> {
                     lampOffTimestampMs = 0L
+                    paletteCursor = (paletteCursor + 1) % palettePresets.size
                     currentState.copy(
                         power = true,
-                        brightness = 240,
-                        color = RgbColor(92, 225, 230),
-                        mode = LampMode.SOLID
+                        nightlight = false,
+                        mode = LampMode.SOLID,
+                        color = palettePresets[paletteCursor]
                     )
                 }
-                "preset_coral" -> {
+                "nightlight" -> {
                     lampOffTimestampMs = 0L
-                    currentState.copy(
-                        power = true,
-                        brightness = 230,
-                        color = RgbColor(255, 107, 107),
-                        mode = LampMode.SOLID
-                    )
+                    val nextNight = !currentState.nightlight
+                    if (nextNight) {
+                        currentState.copy(
+                            power = true,
+                            nightlight = true,
+                            brightness = 64,
+                            color = RgbColor(255, 147, 41),
+                            mode = LampMode.BREATHE,
+                            speed = 25
+                        )
+                    } else {
+                        currentState.copy(
+                            power = true,
+                            nightlight = false,
+                            brightness = 204,
+                            color = RgbColor(229, 184, 105),
+                            mode = LampMode.SOLID
+                        )
+                    }
+                }
+                "toggle_timer" -> {
+                    val nextMins = if (currentState.sleepTimerMinutes > 0) 0 else 30
+                    currentState.copy(sleepTimerMinutes = nextMins)
                 }
                 "step_brightness" -> {
                     lampOffTimestampMs = 0L
@@ -291,19 +346,56 @@ object LocalEsp32FirmwareServer {
         return when {
             method == "GET" && path.startsWith("/api/info") -> {
                 val uptime = ((System.currentTimeMillis() - startTimeMs) / 1000L) + 14820L
+                val st = currentState
                 infoAdapter.toJson(
                     DeviceInfo(
                         device = "Aurora Smart Lamp",
                         chip = "ESP32-C3 RISC-V",
-                        firmware = "v3.0.0-production",
+                        firmware = "v4.0.0-production",
                         mac = "84:F7:03:A9:1C:E2",
                         uptimeSeconds = uptime,
-                        freeHeap = 184520L
+                        freeHeap = 179240L,
+                        wifiMode = st.wifiMode,
+                        staSsid = st.staSsid,
+                        staConnected = st.staConnected,
+                        staIp = st.staIp,
+                        apSsid = st.apSsid,
+                        apIp = st.apIp,
+                        rssi = st.rssi
                     )
                 )
             }
             method == "GET" && path.startsWith("/api/state") -> {
                 stateAdapter.toJson(getCurrentStateWithCountdown().toDto())
+            }
+            method == "GET" && path.startsWith("/api/wifi") -> {
+                val st = currentState
+                wifiStatusAdapter.toJson(
+                    WifiStatusInfo(
+                        wifiMode = st.wifiMode,
+                        apSsid = st.apSsid,
+                        apIp = st.apIp,
+                        staSsid = st.staSsid,
+                        staConnected = st.staConnected,
+                        staIp = st.staIp,
+                        rssi = st.rssi
+                    )
+                )
+            }
+            method == "POST" && path.startsWith("/api/wifi") -> {
+                val payload = runCatching { wifiConfigAdapter.fromJson(body) }.getOrNull()
+                if (payload != null && payload.ssid.isNotBlank()) {
+                    synchronized(this) {
+                        currentState = currentState.copy(
+                            staSsid = payload.ssid.trim(),
+                            staConnected = true,
+                            staIp = "192.168.1.148",
+                            rssi = -54
+                        )
+                    }
+                    broadcastStateToWebSockets()
+                }
+                genericAdapter.toJson(GenericStatusResponse(success = true))
             }
             method == "GET" && path.startsWith("/api/battery") -> {
                 batteryAdapter.toJson(
@@ -345,6 +437,7 @@ object LocalEsp32FirmwareServer {
                 if (payload != null) {
                     synchronized(this) {
                         val clamped = payload.value.coerceIn(0, 255)
+                        if (clamped > 0) lampOffTimestampMs = 0L
                         currentState = currentState.copy(
                             brightness = clamped,
                             power = if (clamped > 0) true else currentState.power
@@ -358,8 +451,10 @@ object LocalEsp32FirmwareServer {
                 val payload = runCatching { colorAdapter.fromJson(body) }.getOrNull()
                 if (payload != null) {
                     synchronized(this) {
+                        lampOffTimestampMs = 0L
                         currentState = currentState.copy(
                             power = true,
+                            nightlight = false,
                             color = RgbColor(
                                 r = payload.r.coerceIn(0, 255),
                                 g = payload.g.coerceIn(0, 255),
@@ -377,9 +472,11 @@ object LocalEsp32FirmwareServer {
                 if (payload != null) {
                     synchronized(this) {
                         val nextMode = LampMode.fromApiValue(payload.mode)
-                        val nextPower = if (nextMode == LampMode.OFF) false else true
+                        val nextPower = nextMode != LampMode.OFF
+                        if (nextPower) lampOffTimestampMs = 0L
                         currentState = currentState.copy(
                             power = nextPower,
+                            nightlight = false,
                             mode = nextMode
                         )
                     }
@@ -392,6 +489,54 @@ object LocalEsp32FirmwareServer {
                 if (payload != null) {
                     synchronized(this) {
                         currentState = currentState.copy(speed = payload.speed.coerceIn(1, 100))
+                    }
+                    broadcastStateToWebSockets()
+                }
+                genericAdapter.toJson(GenericStatusResponse(success = true))
+            }
+            method == "POST" && path.startsWith("/api/intensity") -> {
+                val payload = runCatching { intensityAdapter.fromJson(body) }.getOrNull()
+                if (payload != null) {
+                    synchronized(this) {
+                        currentState = currentState.copy(intensity = payload.intensity.coerceIn(10, 100))
+                    }
+                    broadcastStateToWebSockets()
+                }
+                genericAdapter.toJson(GenericStatusResponse(success = true))
+            }
+            method == "POST" && path.startsWith("/api/direction") -> {
+                val payload = runCatching { directionAdapter.fromJson(body) }.getOrNull()
+                if (payload != null) {
+                    synchronized(this) {
+                        currentState = currentState.copy(reverse = payload.reverse)
+                    }
+                    broadcastStateToWebSockets()
+                }
+                genericAdapter.toJson(GenericStatusResponse(success = true))
+            }
+            method == "POST" && path.startsWith("/api/nightlight") -> {
+                val payload = runCatching { nightlightAdapter.fromJson(body) }.getOrNull()
+                if (payload != null) {
+                    synchronized(this) {
+                        lampOffTimestampMs = 0L
+                        currentState = if (payload.enabled) {
+                            currentState.copy(
+                                power = true,
+                                nightlight = true,
+                                brightness = 64,
+                                color = RgbColor(255, 147, 41),
+                                mode = LampMode.BREATHE,
+                                speed = 25
+                            )
+                        } else {
+                            currentState.copy(
+                                power = true,
+                                nightlight = false,
+                                brightness = 204,
+                                color = RgbColor(229, 184, 105),
+                                mode = LampMode.SOLID
+                            )
+                        }
                     }
                     broadcastStateToWebSockets()
                 }
@@ -410,6 +555,7 @@ object LocalEsp32FirmwareServer {
                         sleepTimerJob = scope.launch {
                             kotlinx.coroutines.delay(payload.minutes * 60000L)
                             synchronized(this@LocalEsp32FirmwareServer) {
+                                lampOffTimestampMs = System.currentTimeMillis()
                                 currentState = currentState.copy(power = false, sleepTimerMinutes = 0, mode = LampMode.OFF)
                             }
                             broadcastStateToWebSockets()
@@ -451,13 +597,23 @@ object LocalEsp32FirmwareServer {
             }
             method == "POST" && path.startsWith("/api/reset") -> {
                 synchronized(this) {
+                    lampOffTimestampMs = 0L
                     currentState = LampState(
                         power = true,
                         brightness = 204,
                         color = RgbColor(229, 184, 105),
                         mode = LampMode.SOLID,
                         speed = 50,
-                        sleepTimerMinutes = 0
+                        intensity = 85,
+                        reverse = false,
+                        nightlight = false,
+                        sleepTimerMinutes = 0,
+                        staSsid = "iAosmic",
+                        staConnected = true,
+                        staIp = "192.168.1.148",
+                        apSsid = "Aurora-Setup",
+                        apIp = "192.168.4.1",
+                        rssi = -52
                     )
                 }
                 broadcastStateToWebSockets()
@@ -488,7 +644,7 @@ object LocalEsp32FirmwareServer {
 
         wsClients.add(output)
 
-        val initialJson = stateAdapter.toJson(currentState.toDto())
+        val initialJson = stateAdapter.toJson(getCurrentStateWithCountdown().toDto())
         synchronized(output) {
             output.write(encodeWebSocketTextFrame(initialJson))
             output.flush()
@@ -528,27 +684,23 @@ object LocalEsp32FirmwareServer {
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Aurora Halo Lamp Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Aurora Halo Lamp Console</title>
   <style>
     :root { --bg: #0d0d11; --card: #15151c; --accent: #e5b869; --cyan: #5ce1e6; --text: #f5f5f7; --muted: #8e8e93; }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, system-ui, sans-serif; }
-    body { background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 24px 16px; }
-    .card { background: var(--card); border-radius: 24px; padding: 20px; width: 100%; max-width: 420px; margin-bottom: 16px; box-shadow: 6px 6px 14px rgba(0,0,0,0.7), -6px -6px 14px rgba(255,255,255,0.05); }
-    h1 { font-size: 20px; letter-spacing: 4px; text-transform: uppercase; text-align: center; margin-bottom: 8px; }
-    .status-badge { display: inline-block; padding: 4px 10px; border-radius: 20px; background: #000; font-size: 11px; color: var(--cyan); margin-bottom: 16px; }
-    .btn { background: #1c1c24; border: 1px solid rgba(255,255,255,0.1); color: #fff; padding: 12px 20px; border-radius: 14px; cursor: pointer; font-weight: 600; width: 100%; }
-    .btn:active { background: #000; }
+    body { background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; display: flex; justify-content: center; padding: 24px 16px; }
+    .card { background: var(--card); border-radius: 24px; padding: 22px; width: 100%; max-width: 440px; box-shadow: 6px 6px 14px rgba(0,0,0,0.7); }
+    h1 { font-size: 20px; letter-spacing: 4px; text-transform: uppercase; text-align: center; margin-bottom: 10px; }
+    .badge { text-align: center; font-size: 11px; color: var(--cyan); margin-bottom: 14px; }
   </style>
 </head>
 <body>
-  <div class="card" style="text-align:center;">
-    <h1>Aurora</h1>
-    <div class="status-badge">ESP32-C3 • 192.168.4.1</div>
-    <p style="color:var(--muted); font-size:13px; line-height:1.5;">
-      Aurora Halo Lamp firmware v3.0.0 is running.<br>
-      Access the REST API via <code>/api/state</code>, <code>/api/power</code>, <code>/api/brightness</code>, etc.<br>
-      Real-time state sync active on WebSocket <code>/ws</code>.
+  <div class="card">
+    <h1>Aurora v4.0</h1>
+    <div class="badge">Dual Wi-Fi: STA (iAosmic) + AP (Aurora-Setup)</div>
+    <p style="color:var(--muted);font-size:13px;line-height:1.6;text-align:center;">
+      Local ESP32-C3 API &amp; WebSocket Node running.<br>
+      20 Lighting Effects &bull; /api/wifi &bull; /api/intensity &bull; /api/nightlight
     </p>
   </div>
 </body>
